@@ -1,0 +1,23 @@
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/lib/
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Environment
+.env
+.env.*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

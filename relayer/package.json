@@ -1,0 +1,20 @@
+{
+  "name": "@privacy-swap/relayer",
+  "version": "0.1.0",
+  "description": "Reference relayer for Privacy Swap (OCash + PancakeSwap)",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "fastify": "^5.0.0",
+    "viem": "^2.0.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.0.0",
+    "typescript": "^5.4.0"
+  }
+}
