@@ -2,7 +2,7 @@
 
 > Atomic privacy-preserving token swap: OCash ZK pool + PancakeSwap V3 on BSC.
 
-Repo: [niconiconi/privacy-swap](https://github.com/niconiconi/privacy-swap)
+Repo: [PolyhedraZK/privacy-swap](https://github.com/PolyhedraZK/privacy-swap)
 
 ## Overview
 
@@ -17,7 +17,7 @@ User's EOA never appears on-chain. A relayer submits the transaction and is comp
 
 Solidity ^0.8.20, OpenZeppelin 5.x (SafeERC20, ReentrancyGuard, Ownable).
 
-Source: [contracts/src/PrivacySwap.sol](https://github.com/niconiconi/privacy-swap/blob/main/contracts/src/PrivacySwap.sol)
+Source: [contracts/src/PrivacySwap.sol](https://github.com/PolyhedraZK/privacy-swap/blob/main/contracts/src/PrivacySwap.sol)
 
 ### Constructor
 
@@ -134,7 +134,7 @@ interface ISmartRouter {
 
 ## TypeScript SDK
 
-Source: [sdk/src/](https://github.com/niconiconi/privacy-swap/tree/main/sdk/src)
+Source: [sdk/src/](https://github.com/PolyhedraZK/privacy-swap/tree/main/sdk/src)
 
 ### Install
 
@@ -243,7 +243,7 @@ interface BuiltTransaction {
 
 ## Relayer
 
-Source: [relayer/src/](https://github.com/niconiconi/privacy-swap/tree/main/relayer/src)
+Source: [relayer/src/](https://github.com/PolyhedraZK/privacy-swap/tree/main/relayer/src)
 
 Fastify HTTP service. Environment variables:
 
