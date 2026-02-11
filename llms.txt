@@ -1,0 +1,329 @@
+# Privacy Swap — AI Context Reference
+
+> Atomic privacy-preserving token swap: OCash ZK pool + PancakeSwap V3 on BSC.
+
+Repo: [niconiconi/privacy-swap](https://github.com/niconiconi/privacy-swap)
+
+## Overview
+
+Privacy Swap executes a private token swap in a single atomic transaction:
+1. **Withdraw** Token A from OCash privacy pool (ZK proof, UTXO nullification)
+2. **Swap** Token A → Token B on PancakeSwap V3 SmartRouter
+3. **Deposit** Token B into OCash privacy pool (new UTXO commitment)
+
+User's EOA never appears on-chain. A relayer submits the transaction and is compensated via OCash's `relayerFee` mechanism.
+
+## Contract: PrivacySwap.sol
+
+Solidity ^0.8.20, OpenZeppelin 5.x (SafeERC20, ReentrancyGuard, Ownable).
+
+Source: [contracts/src/PrivacySwap.sol](https://github.com/niconiconi/privacy-swap/blob/main/contracts/src/PrivacySwap.sol)
+
+### Constructor
+
+```solidity
+constructor(address _ocash, address _smartRouter, address _owner)
+```
+
+### Core Function
+
+```solidity
+function executePrivacySwap(SwapParams calldata params)
+    external nonReentrant onlyAuthorizedRelayer
+    returns (uint256 amountOut)
+```
+
+Executes the atomic withdraw → swap → deposit. Reverts entirely if any step fails.
+
+**Checks:**
+- `block.timestamp <= params.deadline` (else `DeadlineExpired()`)
+- `params.withdrawInput.recipient == address(this)` (else `InvalidRecipient()`)
+- `params.withdrawInput.amount > 0` (else `ZeroAmount()`)
+
+**Steps:**
+1. `ocash.withdraw(params.withdrawInput)` — OCash sends `(amount - relayerFee)` to contract, `relayerFee` to relayer
+2. `IERC20(tokenIn).forceApprove(smartRouter, swapAmountIn)` then `smartRouter.exactInputSingle(...)` or `smartRouter.exactInput(...)` (if `swapPath.length > 0`)
+3. `IERC20(tokenOut).forceApprove(ocash, amountOut)` then `ocash.deposit(poolId, amountOut, userPK, nonce, data)`
+
+### SwapParams Struct
+
+```solidity
+struct SwapParams {
+    IOCash.WithdrawInput withdrawInput;  // ZK proof + nullifiers + recipient + amount + relayer + relayerFee
+    address tokenIn;                     // Token A ERC-20 address
+    address tokenOut;                    // Token B ERC-20 address
+    uint24 swapFee;                      // PancakeSwap fee tier (100/500/2500/10000)
+    uint256 amountOutMinimum;            // Slippage protection
+    uint160 sqrtPriceLimitX96;           // Price limit (0 = no limit)
+    uint256 deadline;                    // Revert after this timestamp
+    bytes swapPath;                      // Multi-hop path (empty = single-hop, non-empty = exactInput)
+    uint256 depositPoolId;               // OCash pool ID for Token B
+    uint256[2] depositUserPK;            // BabyJubjub public key [x, y]
+    uint256 depositNonce;                // Commitment nonce
+    bytes depositData;                   // Additional data (can be empty)
+}
+```
+
+### IOCash.WithdrawInput (nested)
+
+```solidity
+struct WithdrawInput {
+    uint256 poolId;
+    uint256 merkleRootIndex;
+    uint256 arrayHashIndex;
+    bytes32[] inputNullifiers;
+    bytes32[] outputs;
+    bytes proof;                 // Groth16 ZK-SNARK proof
+    bytes viewerData;
+    bytes extraData;
+    address recipient;           // MUST be address(PrivacySwap)
+    uint256 amount;              // Total withdrawal amount
+    address relayer;             // Relayer EOA (receives relayerFee)
+    uint256 relayerFee;          // Deducted from amount, sent to relayer
+}
+```
+
+### Admin Functions
+
+```solidity
+function setRelayer(address relayer, bool authorized) external onlyOwner
+function rescueTokens(address token, uint256 amount, address to) external onlyOwner
+```
+
+### Events
+
+```solidity
+event PrivacySwapExecuted(
+    uint256 indexed withdrawPoolId,
+    uint256 indexed depositPoolId,
+    address tokenIn,
+    address tokenOut,
+    uint256 amountIn,
+    uint256 amountOut
+)
+event RelayerUpdated(address indexed relayer, bool authorized)
+```
+
+### Custom Errors
+
+```solidity
+error UnauthorizedRelayer()
+error DeadlineExpired()
+error InvalidRecipient()
+error ZeroAmount()
+```
+
+### PancakeSwap Interface Used
+
+```solidity
+interface ISmartRouter {
+    struct ExactInputSingleParams {
+        address tokenIn; address tokenOut; uint24 fee;
+        address recipient; uint256 amountIn;
+        uint256 amountOutMinimum; uint160 sqrtPriceLimitX96;
+    }
+    function exactInputSingle(ExactInputSingleParams calldata) external payable returns (uint256);
+
+    struct ExactInputParams {
+        bytes path; address recipient;
+        uint256 amountIn; uint256 amountOutMinimum;
+    }
+    function exactInput(ExactInputParams calldata) external payable returns (uint256);
+}
+```
+
+## TypeScript SDK
+
+Source: [sdk/src/](https://github.com/niconiconi/privacy-swap/tree/main/sdk/src)
+
+### Install
+
+```bash
+pnpm add @privacy-swap/sdk @ocash/sdk @pancakeswap/sdk @pancakeswap/smart-router viem
+```
+
+### PrivacySwapSDK Class
+
+```typescript
+import { PrivacySwapSDK } from '@privacy-swap/sdk';
+
+const sdk = new PrivacySwapSDK(
+  ocashSdk,                          // from createSdk(@ocash/sdk)
+  {
+    privacySwapContract: '0x...',    // PrivacySwap contract address
+    smartRouterAddress: '0x13f4EA83D0bd40E75C8222255bc855a974568Dd4',
+    relayerUrl: 'https://...',       // optional
+  },
+  publicClient                       // viem PublicClient
+);
+```
+
+### getQuote — Get swap quote (no on-chain footprint)
+
+```typescript
+const quote = await sdk.getQuote({
+  chainId: 56,
+  tokenInAssetId: 'usdt',           // OCash asset ID
+  tokenOutAssetId: 'wbnb',
+  amountIn: 1000_000000n,           // smallest unit
+  slippageBps: 50,                  // 0.5%
+});
+// Returns: { tokenIn, tokenOut, amountIn, amountOut, amountOutMinimum,
+//            swapFee, swapPath, priceImpact, route }
+```
+
+Uses PancakeSwap SmartRouter.getBestTrade with `maxSplits: 0` (single path for privacy).
+
+### prepare — Generate ZK proof + bundle params (~10-30s)
+
+```typescript
+const prepared = await sdk.prepare({
+  chainId: 56,
+  tokenInAssetId: 'usdt',
+  tokenOutAssetId: 'wbnb',
+  quote,
+  ownerKeyPair: ocashSdk.keys.deriveKeyPair(seed, nonce),
+  depositSeed: 'fresh-seed',        // recommended: new key for deposit
+  relayerAddress: '0x...',
+  relayerFee: 2_000000n,            // in tokenIn units
+});
+// Returns: { chainId, quote, withdrawInput, swapParams }
+```
+
+Calls `ocashSdk.ops.prepareWithdraw()` with `recipient = privacySwapContract`.
+
+### buildTransaction — Get calldata without submitting
+
+```typescript
+const tx = sdk.buildTransaction(prepared);
+// Returns: { to: Address, data: Hex, value: 0n, gasLimit: 700000n }
+```
+
+ABI-encodes `executePrivacySwap(SwapParams)`. Caller decides how to submit (own wallet, existing relayer infra, etc.).
+
+### submit — Submit via relayer
+
+```typescript
+const result = await sdk.submit(prepared);
+const txHash = await result.txHash;
+const receipt = await result.receipt;
+```
+
+POSTs to `relayerUrl/privacy-swap`, polls `GET /privacy-swap/:jobId` for completion.
+
+### Key Types
+
+```typescript
+interface PrivacySwapConfig {
+  privacySwapContract: Address;
+  smartRouterAddress: Address;
+  relayerUrl?: string;
+}
+
+interface PrivacySwapQuote {
+  tokenIn: Address; tokenOut: Address;
+  amountIn: bigint; amountOut: bigint; amountOutMinimum: bigint;
+  swapFee: number; swapPath: Hex; priceImpact: number;
+  route: { path: Address[]; fees: number[] };
+}
+
+interface PrepareParams {
+  chainId: number;
+  tokenInAssetId: string; tokenOutAssetId: string;
+  quote: PrivacySwapQuote;
+  ownerKeyPair: { user_sk: { address_sk: bigint }; user_pk: { user_address: [bigint, bigint] } };
+  depositSeed?: string; depositNonce?: string;
+  relayerAddress: Address; relayerFee: bigint;
+}
+
+interface BuiltTransaction {
+  to: Address; data: Hex; value: bigint; gasLimit: bigint;
+}
+```
+
+## Relayer
+
+Source: [relayer/src/](https://github.com/niconiconi/privacy-swap/tree/main/relayer/src)
+
+Fastify HTTP service. Environment variables:
+
+| Variable | Description | Default |
+|---|---|---|
+| `RELAYER_PRIVATE_KEY` | Hex private key for signing txs | required |
+| `PRIVACY_SWAP_CONTRACT` | PrivacySwap contract address | required |
+| `RPC_URL` | BSC JSON-RPC endpoint | `https://bsc-dataseed1.binance.org` |
+| `CHAIN_ID` | Chain ID | `56` |
+| `PORT` | HTTP port | `3000` |
+| `MIN_RELAYER_FEE` | Minimum fee to accept (wei) | `0` |
+| `MAX_GAS_PRICE` | Max gas price (wei) | `10000000000` (10 gwei) |
+| `GAS_LIMIT` | Gas limit per tx | `700000` |
+
+### Endpoints
+
+```
+POST /privacy-swap
+  Body: { chainId, to, data, gasLimit }
+  Response: { jobId, status: "pending" }
+
+GET /privacy-swap/:jobId
+  Response: { status: "pending"|"submitted"|"confirmed"|"failed", txHash?, error? }
+
+GET /health
+  Response: { status: "ok", chainId }
+```
+
+### Flow
+
+1. **Validate**: chainId matches, `to` matches contract, calldata non-empty
+2. **Simulate**: `eth_call` to verify tx won't revert
+3. **Submit**: Sign and send transaction
+4. **Poll**: Wait for receipt, update job status
+
+## Deployment
+
+```bash
+cd contracts
+forge script script/Deploy.s.sol:Deploy \
+  --rpc-url $RPC_URL --private-key $DEPLOYER_KEY --broadcast
+
+# Required env vars:
+# OCASH_CONTRACT — OCash contract address
+# SMART_ROUTER — PancakeSwap SmartRouter (0x13f4EA83D0bd40E75C8222255bc855a974568Dd4 on BSC)
+# OWNER — Contract owner address
+# RELAYER — Initial authorized relayer address
+```
+
+## Gas Estimate
+
+~570,000 gas total. At 3 gwei on BSC: ~0.0017 BNB.
+
+| Step | Gas |
+|---|---|
+| OCash withdraw (ZK verify) | ~200k |
+| ERC-20 approve + swap | ~195k |
+| ERC-20 approve + deposit | ~145k |
+| Overhead | ~30k |
+
+## Privacy Model
+
+**Hidden**: User's EOA, link between user identity and swap transaction.
+
+**Visible**: Swap amount, token pair, timing, contract address, BabyJubjub deposit public key.
+
+**Mitigations**: Use fresh deposit key (`depositSeed`), vary amounts, use multiple relayers.
+
+## Common Pitfalls
+
+- PancakeSwap fee tier is **2500** (0.25%), not 3000
+- `withdrawInput.recipient` MUST equal `address(PrivacySwap)` — contract enforces this
+- Actual swap amount = `amount - relayerFee` (relayer fee deducted before swap)
+- SmartRouter has no deadline in swap structs — contract enforces `block.timestamp <= deadline` directly
+- QuoterV2 (`0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997`) is not a view function — call via `eth_call` only
+
+## References
+
+- [OCash SDK](https://github.com/PolyhedraZK/ocash-sdk) — ZK privacy pool SDK
+- [OCash Docs](https://docs.o.cash) — Official OCash documentation
+- [PancakeSwap V3 Contracts](https://github.com/pancakeswap/pancake-v3-contracts) — DEX contracts
+- [PancakeSwap Developer Docs](https://developer.pancakeswap.finance/) — Integration guide
+- [PancakeSwap SmartRouter Example](https://github.com/pancakeswap/smart-router-example) — Routing example
